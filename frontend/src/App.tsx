@@ -22,6 +22,7 @@ import { AssetLibraryPanel } from './components/AssetLibraryPanel';
 import { BalancePanel } from './components/BalancePanel';
 import { ScenePhotoPanel } from './components/ScenePhotoPanel';
 import { ImitationPanel } from './components/ImitationPanel';
+import { LabsPanel } from './components/LabsPanel';
 import { RobotCreatorModal } from './components/RobotCreatorModal';
 import { EnvironmentCreatorModal } from './components/EnvironmentCreatorModal';
 import { RobotStudioModal } from './components/RobotStudioModal';
@@ -181,6 +182,7 @@ export const AppContent: React.FC = () => {
   const [balanceOpen, setBalanceOpen] = useState(false);
   const [photoOpen, setPhotoOpen] = useState(false);
   const [imitOpen, setImitOpen] = useState(false);
+  const [labsOpen, setLabsOpen] = useState(false);
 
   // Undo / Redo stacks
   const [undoStack, setUndoStack] = useState<SceneObject[][]>([]);
@@ -1324,6 +1326,15 @@ export const AppContent: React.FC = () => {
           >
             Imitation
           </button>
+          <button
+            onClick={() => setLabsOpen((v) => !v)}
+            title="Guided, auto-graded labs, challenges and classes"
+            className="rf-glass-hud"
+            style={{ position: 'absolute', bottom: 18, right: 500, zIndex: 30, padding: '7px 16px', borderRadius: 100, cursor: 'pointer', fontSize: 12, fontWeight: 600, color: 'inherit' }}
+          >
+            Labs
+          </button>
+          {labsOpen && <LabsPanel onClose={() => setLabsOpen(false)} onShowToast={showToast} />}
           {imitOpen && <ImitationPanel onClose={() => setImitOpen(false)} onShowToast={showToast} />}
           {photoOpen && <ScenePhotoPanel onClose={() => setPhotoOpen(false)} onShowToast={showToast} />}
           {balanceOpen && <BalancePanel onClose={() => setBalanceOpen(false)} onShowToast={showToast} />}

@@ -824,6 +824,98 @@ def imitation_status():
     return imitation_lab.summary(engine)
 
 
+def _learner(request: Request) -> tuple:
+    """Signed-in user if there is a session; otherwise the browser's anonymous learner id."""
+    import re as _re
+    u = _get_user_from_request_optional(request)
+    if u:
+        return "u:" + str(u.get("id")), str(u.get("name") or u.get("email") or "Student")[:60]
+    lid = request.headers.get("X-Learner-Id", "")
+    if not _re.fullmatch(r"[A-Za-z0-9_-]{8,64}", lid or ""):
+        raise HTTPException(status_code=400, detail="Missing learner id.")
+    name = (request.headers.get("X-Learner-Name") or "Student").strip()[:60] or "Student"
+    return "a:" + lid, name
+
+
+@app.get("/api/labs")
+def labs_list(request: Request):
+    from backend import labs
+    lid, name = _learner(request)
+    return {"labs": labs.public_labs(), "progress": labs.progress(lid), "learner": {"id": lid, "name": name},
+            "challenges": labs.CHALLENGES, "classes": labs.my_classes(lid)}
+
+
+@app.post("/api/labs/{lab_id}/check")
+def labs_check(lab_id: str, request: Request):
+    from backend import labs
+    lid, name = _learner(request)
+    try:
+        return labs.check(lid, name, lab_id, engine, rosbridge)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Unknown lab")
+
+
+@app.post("/api/challenges/{ch_id}/submit")
+def challenge_submit(ch_id: str, request: Request):
+    from backend import labs
+    lid, name = _learner(request)
+    try:
+        return labs.submit(ch_id, lid, name, engine)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Unknown challenge")
+
+
+@app.get("/api/challenges/{ch_id}/leaderboard")
+def challenge_board(ch_id: str, class_code: Optional[str] = None):
+    from backend import labs
+    if ch_id not in labs.CH_BY_ID:
+        raise HTTPException(status_code=404, detail="Unknown challenge")
+    return {"challenge": labs.CH_BY_ID[ch_id], "entries": labs.leaderboard(ch_id, class_code)}
+
+
+@app.post("/api/classes")
+def class_create(request: Request, name: str = "My class"):
+    from backend import labs
+    lid, who = _learner(request)
+    return labs.create_class(name, lid, who)
+
+
+@app.post("/api/classes/{code}/join")
+def class_join(code: str, request: Request):
+    from backend import labs
+    lid, name = _learner(request)
+    try:
+        return labs.join_class(code, lid, name)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="No class with that code")
+
+
+@app.get("/api/classes/{code}/dashboard")
+def class_dashboard(code: str, request: Request):
+    from backend import labs
+    lid, _ = _learner(request)
+    try:
+        return labs.dashboard(code, lid)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="No class with that code")
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+
+
+@app.get("/api/classes/{code}/export.csv")
+def class_export(code: str, request: Request):
+    from fastapi.responses import PlainTextResponse
+    from backend import labs
+    lid, _ = _learner(request)
+    try:
+        return PlainTextResponse(labs.class_csv(code, lid), media_type="text/csv",
+                                 headers={"Content-Disposition": f'attachment; filename="class_{code}.csv"'})
+    except KeyError:
+        raise HTTPException(status_code=404, detail="No class with that code")
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+
+
 @app.post("/api/robot/spawn-preset")
 async def spawn_robot_preset(preset: str = "humanoid"):
     """Spawn an articulated preset (humanoid, dog or arm) as the active robot."""
