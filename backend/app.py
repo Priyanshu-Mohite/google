@@ -65,6 +65,7 @@ from backend.rl_evaluator import RLEvaluator
 from backend.ai_assistant import AIExperimentAssistant
 from backend.ai_reasoning_service import get_ai_reasoning_service
 from backend import balance as balance_lab
+from backend import session_manager as _sm
 from backend import scene_vision, scene_task
 from backend.imitation import lab as imitation_lab
 from backend.rl_refinement import HypothesisRefinementEngine
@@ -671,10 +672,11 @@ async def new_project(name: str = "New Scene", template: str = "empty", robot_ty
     return proj
 
 
-def _balance_kind(kind):
+def _balance_kind(kind, _eng=None):
     if kind in ("humanoid", "dog"):
         return kind
-    gr = engine.project.generic_robot
+    _eng = _eng or engine
+    gr = _eng.project.generic_robot
     if gr is not None:
         names = {l.name for l in gr.links}
         if "pelvis" in names: return "humanoid"
@@ -3692,6 +3694,95 @@ _candidate_dirs = [
     os.path.abspath("frontend/dist"),
     "/app/frontend/dist",
 ]
+
+# ---------------------------------------------------------------- per-user session management
+@app.post("/api/sessions", response_model=None)
+async def session_create(request: Request):
+    user = _get_user_from_request_optional(request)
+    uid = str(user["id"]) if user else None
+    import secrets as _sec
+    sid = _sec.token_hex(16)
+    ctx = _sm.manager.create(sid, uid)
+    asyncio.get_event_loop().create_task(_session_loop(ctx))
+    return {"session_id": sid, "created": True}
+
+
+@app.delete("/api/sessions/{sid}", response_model=None)
+def session_destroy(sid: str, request: Request):
+    ctx = _sm.manager.get(sid)
+    if ctx is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    user = _get_user_from_request_optional(request)
+    if ctx.user_id and user and str(user.get("id")) != ctx.user_id:
+        raise HTTPException(status_code=403, detail="Not your session")
+    _sm.manager.destroy(sid)
+    return {"destroyed": sid}
+
+
+@app.get("/api/sessions", response_model=None)
+def session_list(request: Request):
+    user = _get_user_from_request_optional(request)
+    return {"sessions": _sm.manager.all(), "enabled": _sm.ENABLED,
+            "user": str(user.get("id")) if user else None}
+
+
+async def _session_loop(ctx):
+    """60 Hz simulation loop for a per-user session."""
+    import asyncio as _aio
+    while _sm.manager.get(ctx.session_id) is not None:
+        try:
+            if ctx.engine.status == "running":
+                ctx.engine.step()
+                state = ctx.engine.get_state().model_dump()
+                dead = set()
+                for ws in list(ctx.ws_connections):
+                    try:
+                        await _aio.wait_for(ws.send_json({"type": "state_update", "data": state}), timeout=1.0)
+                    except Exception:
+                        dead.add(ws)
+                ctx.ws_connections -= dead
+        except Exception:
+            pass
+        await _aio.sleep(1 / 60)
+
+
+@app.websocket("/ws/{sid}")
+async def session_ws(websocket: WebSocket, sid: str):
+    if sid == "default" or not _sm.ENABLED:
+        await websocket_endpoint(websocket)
+        return
+    ctx = _sm.manager.get(sid)
+    if ctx is None:
+        await websocket.close(code=4004)
+        return
+    await websocket.accept()
+    ctx.ws_connections.add(websocket)
+    ctx.touch()
+    await websocket.send_json({"type": "init", "project": ctx.pm.get_current().model_dump(),
+                               "state": ctx.engine.get_state().model_dump(), "logs": []})
+    try:
+        while True:
+            data = await websocket.receive_json()
+            msg_type = data.get("type")
+            if msg_type == "play":
+                ctx.engine.play()
+            elif msg_type == "pause":
+                ctx.engine.pause()
+            elif msg_type == "reset":
+                ctx.engine.reset(); ctx.engine.play()
+            elif msg_type == "chat":
+                from backend.rl_models import AIChatRequest
+                req = AIChatRequest(prompt=data.get("prompt", ""), mode=data.get("mode", "supervised"),
+                                    chat_history=data.get("chat_history", []))
+                svc = ctx.ai; svc.pm = ctx.pm; svc.engine = ctx.engine
+                resp = svc.chat(req)
+                await websocket.send_json({"type": "chat_response", "data": resp.model_dump()})
+            ctx.touch()
+    except Exception:
+        pass
+    finally:
+        ctx.ws_connections.discard(websocket)
+
 
 frontend_dist = next((d for d in _candidate_dirs if os.path.isdir(d)), _candidate_dirs[0])
 logger.info("Resolved frontend distribution directory: %s (exists=%s)", frontend_dist, os.path.isdir(frontend_dist))
