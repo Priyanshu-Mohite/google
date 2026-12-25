@@ -1029,6 +1029,48 @@ def _office_svg():
   <line x1="510" y1="250" x2="510" y2="470" stroke="#000" stroke-width="4"/>
 </svg>"""
 
+from backend import nav_training as _nav
+
+class NavTrainRequest(BaseModel):
+    floor: str = "concrete"
+    target: Optional[List[float]] = None
+    timesteps: int = 500000
+
+
+@app.post("/api/nav/train")
+async def nav_train(req: NavTrainRequest):
+    proj = project_manager.get_current()
+    target = req.target or [0.0, 0.0, 0.1]
+    res = await asyncio.to_thread(
+        _nav.trainer.start, proj, target, req.floor,
+        max(50000, min(2000000, req.timesteps)), engine)
+    return res
+
+
+@app.post("/api/nav/stop")
+def nav_stop():
+    _nav.trainer.stop()
+    return {"status": "stopping"}
+
+
+@app.get("/api/nav/status")
+def nav_status():
+    return dict(_nav.trainer.status)
+
+
+@app.get("/api/nav/export-policy")
+def nav_export_policy(target_x: float = 0.0, target_y: float = 0.0, floor: str = "concrete"):
+    from fastapi.responses import StreamingResponse
+    from backend import policy_export as _pe
+    eval_res = _nav.trainer.status.get("eval")
+    try:
+        data = _pe.build_zip([target_x, target_y, 0.1], floor=floor, eval_result=eval_res)
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    return StreamingResponse(io.BytesIO(data), media_type="application/zip",
+                             headers={"Content-Disposition": "attachment; filename=roboforge_nav_policy.zip"})
+
+
 @app.post("/api/robot/spawn-preset")
 async def spawn_robot_preset(preset: str = "humanoid"):
     """Spawn an articulated preset (humanoid, dog or arm) as the active robot."""

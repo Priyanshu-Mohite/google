@@ -135,6 +135,7 @@ class AIReasoningService:
             "spawn_humanoid",
             "spawn_balance_robot",
             "train_scene_task",
+            "train_nav_policy",
             "import_floor_plan",
             "record_demos",
             "train_from_demos",
@@ -1075,6 +1076,13 @@ class AIReasoningService:
             return {"action": "import_floor_plan", "status": "error",
                     "details": "Use format 'dxf' or 'svg'. For images use the 'Scene from photo' panel."}
         return {**parsed, **_fp.apply(parsed, self.pm, self.engine, bool(clear)), "action": "import_floor_plan"}
+
+    def tool_train_nav_policy(self, floor: str = "concrete", target=None, timesteps: int = 500000) -> Dict[str, Any]:
+        """Train a rover navigation policy with full sim-to-real domain randomisation."""
+        from backend import nav_training as _nav
+        t = list(target) if target else [0.0, 0.0, 0.1]
+        return _nav.trainer.start(self.pm.get_current(), t, str(floor),
+                                  max(50000, min(2000000, int(timesteps))), self.engine)
 
     def tool_train_scene_task(self, task: str = "climb", target: Optional[str] = None, timesteps: int = 300000) -> Dict[str, Any]:
         from backend import scene_task
@@ -4018,6 +4026,11 @@ class AIReasoningService:
                     content=params.get("content", ""), format=params.get("format", "dxf"),
                     wall_height=params.get("wall_height", 2.5), wall_thickness=params.get("wall_thickness", 0.2),
                     scale=params.get("scale"), hint=params.get("hint", ""), clear=params.get("clear", True))
+            elif tool_name == "train_nav_policy":
+                return self.tool_train_nav_policy(
+                    floor=params.get("floor", "concrete"),
+                    target=params.get("target"),
+                    timesteps=params.get("timesteps", 500000))
             elif tool_name == "train_scene_task":
                 return self.tool_train_scene_task(task=params.get("task", "climb"), target=params.get("target"),
                                                   timesteps=params.get("timesteps", 300000))
@@ -4994,6 +5007,7 @@ class AIReasoningService:
             "- 'add_robot': {name: str, position: [x,y,z], color: str, mass: float}\n"
             "- 'spawn_arm': {joints: int (default 4), name: str, preset: 'kr6'|'scara' (optional)}  -- USE THIS for ANY articulated arm / manipulator / 'N joint arm' request. 'add_robot' only makes a wheeled rover and must NOT be used for arms.\n"
             "- IMITATION LEARNING (robot arm): 'record_demos' {source:'expert'|'start'|'stop'|'clear', count?} -- 'expert' records scripted inverse-kinematics demonstrations; 'start'/'stop' records the user moving the arm live. 'train_from_demos' {dagger_rounds?:8, finetune_steps?:0} -- behaviour cloning + DAgger on the demos, then deploys the policy. 'imitation_goal' {x,y,z} or {target:'<photo object>'} or {} for a random point -- tell the imitation policy where to move the arm's tip. For 'learn from demonstrations' / 'imitation learning' do record_demos(expert, 200) then train_from_demos.\n"
+            "- 'train_nav_policy': {floor?:'concrete'|'tile'|'wood'|'wet'|'carpet', target?:[x,y,z], timesteps?:500000} -- train a rover navigation policy with factory-grade sim-to-real DR (friction profiles, payload, motor lag, LiDAR noise/dropout/min-range/jitter, obstacle randomisation, curriculum). Use when the user says train the rover, train navigation, or navigate to a point.\n"
             "- 'import_floor_plan': {content:<dxf or svg text>, format:'dxf'|'svg', wall_height?:2.5, wall_thickness?:0.2, scale?} -- import a factory floor plan (DXF or SVG) as physical walls in the simulation. Use when the user mentions a floor plan, blueprint, factory layout or building plan.\n"
             "- 'train_scene_task': {task:'walk'|'climb'|'go_to'|'reach', target?:'<object label from the photo scene>', timesteps?} -- real PPO training. 'walk' needs NO photo or target: it trains the legged robot (dog by default, or the current humanoid) to walk forward (use ~2000000 timesteps). 'climb'/'go_to'/'reach' use objects from the user's uploaded photo scene (climb stairs, walk to an object, arm reaches an object). Use whenever the user asks to train a robot to walk or to do something in their photo.\n"
             "- 'spawn_balance_robot': {kind:'dog'|'humanoid'} -- spawn an UNTRAINED free-standing robot for balance training.\n"
