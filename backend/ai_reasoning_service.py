@@ -135,6 +135,7 @@ class AIReasoningService:
             "spawn_humanoid",
             "spawn_balance_robot",
             "train_scene_task",
+            "import_floor_plan",
             "record_demos",
             "train_from_demos",
             "imitation_goal",
@@ -1056,6 +1057,24 @@ class AIReasoningService:
         elif None not in (x, y, z):
             goal = [float(x), float(y), float(z)]
         return lab.deploy(self.engine, goal)
+
+    def tool_import_floor_plan(self, content: str = "", format: str = "dxf",
+                               wall_height: float = 2.5, wall_thickness: float = 0.2,
+                               scale: Optional[float] = None, hint: str = "", clear: bool = True) -> Dict[str, Any]:
+        """Import a DXF, SVG or image floor plan and place it as walls in the simulation."""
+        from backend import floorplan as _fp
+        fmt = str(format).lower().strip()
+        kw: dict = dict(wall_height=wall_height, wall_thickness=wall_thickness)
+        if scale is not None:
+            kw["scale"] = scale
+        if fmt == "dxf":
+            parsed = _fp.from_dxf(content, **kw)
+        elif fmt == "svg":
+            parsed = _fp.from_svg(content, **kw)
+        else:
+            return {"action": "import_floor_plan", "status": "error",
+                    "details": "Use format 'dxf' or 'svg'. For images use the 'Scene from photo' panel."}
+        return {**parsed, **_fp.apply(parsed, self.pm, self.engine, bool(clear)), "action": "import_floor_plan"}
 
     def tool_train_scene_task(self, task: str = "climb", target: Optional[str] = None, timesteps: int = 300000) -> Dict[str, Any]:
         from backend import scene_task
@@ -3994,6 +4013,11 @@ class AIReasoningService:
                 return self.tool_train_from_demos(dagger_rounds=params.get("dagger_rounds", 8), finetune_steps=params.get("finetune_steps", 0))
             elif tool_name == "imitation_goal":
                 return self.tool_imitation_goal(x=params.get("x"), y=params.get("y"), z=params.get("z"), target=params.get("target"))
+            elif tool_name == "import_floor_plan":
+                return self.tool_import_floor_plan(
+                    content=params.get("content", ""), format=params.get("format", "dxf"),
+                    wall_height=params.get("wall_height", 2.5), wall_thickness=params.get("wall_thickness", 0.2),
+                    scale=params.get("scale"), hint=params.get("hint", ""), clear=params.get("clear", True))
             elif tool_name == "train_scene_task":
                 return self.tool_train_scene_task(task=params.get("task", "climb"), target=params.get("target"),
                                                   timesteps=params.get("timesteps", 300000))
@@ -4970,6 +4994,7 @@ class AIReasoningService:
             "- 'add_robot': {name: str, position: [x,y,z], color: str, mass: float}\n"
             "- 'spawn_arm': {joints: int (default 4), name: str, preset: 'kr6'|'scara' (optional)}  -- USE THIS for ANY articulated arm / manipulator / 'N joint arm' request. 'add_robot' only makes a wheeled rover and must NOT be used for arms.\n"
             "- IMITATION LEARNING (robot arm): 'record_demos' {source:'expert'|'start'|'stop'|'clear', count?} -- 'expert' records scripted inverse-kinematics demonstrations; 'start'/'stop' records the user moving the arm live. 'train_from_demos' {dagger_rounds?:8, finetune_steps?:0} -- behaviour cloning + DAgger on the demos, then deploys the policy. 'imitation_goal' {x,y,z} or {target:'<photo object>'} or {} for a random point -- tell the imitation policy where to move the arm's tip. For 'learn from demonstrations' / 'imitation learning' do record_demos(expert, 200) then train_from_demos.\n"
+            "- 'import_floor_plan': {content:<dxf or svg text>, format:'dxf'|'svg', wall_height?:2.5, wall_thickness?:0.2, scale?} -- import a factory floor plan (DXF or SVG) as physical walls in the simulation. Use when the user mentions a floor plan, blueprint, factory layout or building plan.\n"
             "- 'train_scene_task': {task:'walk'|'climb'|'go_to'|'reach', target?:'<object label from the photo scene>', timesteps?} -- real PPO training. 'walk' needs NO photo or target: it trains the legged robot (dog by default, or the current humanoid) to walk forward (use ~2000000 timesteps). 'climb'/'go_to'/'reach' use objects from the user's uploaded photo scene (climb stairs, walk to an object, arm reaches an object). Use whenever the user asks to train a robot to walk or to do something in their photo.\n"
             "- 'spawn_balance_robot': {kind:'dog'|'humanoid'} -- spawn an UNTRAINED free-standing robot for balance training.\n"
             "- 'push_robot': {angle_deg?, strength?} -- shove the balance robot. 'train_balance': {kind?, timesteps?} -- real PPO training so it stays upright. 'stop_balance_training': {}.\n"

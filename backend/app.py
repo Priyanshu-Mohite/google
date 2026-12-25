@@ -918,6 +918,117 @@ def class_export(code: str, request: Request):
         raise HTTPException(status_code=403, detail=str(e))
 
 
+from backend import floorplan as _fp
+
+class FloorPlanRequest(BaseModel):
+    content: str                      # raw DXF or SVG text, or base64 image
+    format: str = "dxf"               # "dxf" | "svg" | "image"
+    mime: Optional[str] = None        # for image uploads
+    wall_height: float = 2.5
+    wall_thickness: float = 0.2
+    scale: Optional[float] = None     # metres per DXF/SVG unit; None = auto
+    hint: str = ""                    # user measurements, passed to Gemini for images
+    clear: bool = True
+
+
+@app.post("/api/floorplan/import")
+async def floorplan_import(req: FloorPlanRequest):
+    fmt = req.format.lower().strip()
+    if fmt == "dxf":
+        kw = dict(wall_height=req.wall_height, wall_thickness=req.wall_thickness)
+        if req.scale is not None:
+            kw["scale"] = req.scale
+        parsed = _fp.from_dxf(req.content, **kw)
+    elif fmt == "svg":
+        kw = dict(wall_height=req.wall_height, wall_thickness=req.wall_thickness)
+        if req.scale is not None:
+            kw["scale"] = req.scale
+        parsed = _fp.from_svg(req.content, **kw)
+    elif fmt == "image":
+        from backend import scene_vision
+        res = await asyncio.to_thread(scene_vision.from_image, req.content, req.mime, req.hint, project_manager, engine)
+        await broadcast_json({"type": "project_updated", "data": engine.project.model_dump()})
+        return res
+    else:
+        raise HTTPException(status_code=400, detail="format must be dxf, svg or image")
+    result = _fp.apply(parsed, project_manager, engine, req.clear)
+    if result.get("status") == "success":
+        await broadcast_json({"type": "project_updated", "data": engine.project.model_dump()})
+    return {**parsed, **result}
+
+
+@app.get("/api/floorplan/template/{name}")
+def floorplan_template(name: str):
+    """Return a ready-made SVG floor plan template (warehouse, office, corridor, factory)."""
+    templates = {
+        "warehouse": _warehouse_svg(),
+        "factory": _factory_svg(),
+        "corridor": _corridor_svg(),
+        "office": _office_svg(),
+    }
+    t = templates.get(name.lower())
+    if t is None:
+        raise HTTPException(status_code=404, detail=f"Unknown template '{name}'. Available: {list(templates)}")
+    return {"name": name, "svg": t, "hint": "Scale: 1 SVG px = 0.05 m"}
+
+
+def _warehouse_svg():
+    return """<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 800 600">
+  <!-- outer walls -->
+  <rect x="50" y="50" width="700" height="500" fill="none" stroke="#000" stroke-width="8"/>
+  <!-- loading bays on the left -->
+  <line x1="50" y1="150" x2="150" y2="150" stroke="#000" stroke-width="6"/>
+  <line x1="50" y1="300" x2="150" y2="300" stroke="#000" stroke-width="6"/>
+  <line x1="50" y1="450" x2="150" y2="450" stroke="#000" stroke-width="6"/>
+  <!-- shelf rows -->
+  <line x1="250" y1="100" x2="250" y2="500" stroke="#000" stroke-width="5"/>
+  <line x1="400" y1="100" x2="400" y2="500" stroke="#000" stroke-width="5"/>
+  <line x1="550" y1="100" x2="550" y2="500" stroke="#000" stroke-width="5"/>
+</svg>"""
+
+
+def _factory_svg():
+    return """<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="700" viewBox="0 0 1000 700">
+  <!-- outer walls -->
+  <rect x="40" y="40" width="920" height="620" fill="none" stroke="#000" stroke-width="10"/>
+  <!-- main aisle vertical -->
+  <line x1="500" y1="40" x2="500" y2="660" stroke="#000" stroke-width="6"/>
+  <!-- work cells -->
+  <rect x="80" y="80" width="380" height="260" fill="none" stroke="#000" stroke-width="5"/>
+  <rect x="80" y="380" width="380" height="240" fill="none" stroke="#000" stroke-width="5"/>
+  <rect x="540" y="80" width="380" height="260" fill="none" stroke="#000" stroke-width="5"/>
+  <rect x="540" y="380" width="380" height="240" fill="none" stroke="#000" stroke-width="5"/>
+  <!-- doors (gaps) implied by missing segments -->
+</svg>"""
+
+
+def _corridor_svg():
+    return """<svg xmlns="http://www.w3.org/2000/svg" width="600" height="200" viewBox="0 0 600 200">
+  <line x1="0"   y1="20"  x2="600" y2="20"  stroke="#000" stroke-width="8"/>
+  <line x1="0"   y1="180" x2="600" y2="180" stroke="#000" stroke-width="8"/>
+  <line x1="0"   y1="20"  x2="0"   y2="180" stroke="#000" stroke-width="8"/>
+  <line x1="600" y1="20"  x2="600" y2="180" stroke="#000" stroke-width="8"/>
+  <!-- door openings on south wall every 150 px -->
+  <line x1="150" y1="180" x2="200" y2="180" stroke="#fff" stroke-width="10"/>
+  <line x1="350" y1="180" x2="400" y2="180" stroke="#fff" stroke-width="10"/>
+</svg>"""
+
+
+def _office_svg():
+    return """<svg xmlns="http://www.w3.org/2000/svg" width="700" height="500" viewBox="0 0 700 500">
+  <rect x="30" y="30" width="640" height="440" fill="none" stroke="#000" stroke-width="8"/>
+  <!-- corridor down the middle -->
+  <line x1="30" y1="250" x2="670" y2="250" stroke="#000" stroke-width="5"/>
+  <!-- rooms top row -->
+  <line x1="190" y1="30"  x2="190" y2="250" stroke="#000" stroke-width="4"/>
+  <line x1="350" y1="30"  x2="350" y2="250" stroke="#000" stroke-width="4"/>
+  <line x1="510" y1="30"  x2="510" y2="250" stroke="#000" stroke-width="4"/>
+  <!-- rooms bottom row -->
+  <line x1="190" y1="250" x2="190" y2="470" stroke="#000" stroke-width="4"/>
+  <line x1="350" y1="250" x2="350" y2="470" stroke="#000" stroke-width="4"/>
+  <line x1="510" y1="250" x2="510" y2="470" stroke="#000" stroke-width="4"/>
+</svg>"""
+
 @app.post("/api/robot/spawn-preset")
 async def spawn_robot_preset(preset: str = "humanoid"):
     """Spawn an articulated preset (humanoid, dog or arm) as the active robot."""
